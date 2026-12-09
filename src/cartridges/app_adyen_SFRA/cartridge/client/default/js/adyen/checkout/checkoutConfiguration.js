@@ -59,6 +59,7 @@ async function setCheckoutConfiguration({
     email,
     amount || paymentMethodsResponse.amount,
     paymentMethodsResponse.AdyenPaymentMethods,
+    actionHandler,
   );
   const { disclaimerMessages } = paymentMethodsResponse;
   if (disclaimerMessages) {
@@ -144,6 +145,7 @@ async function updateCheckoutAmount(amount, email) {
       email,
       amount,
       store.checkoutConfiguration.paymentMethodsResponse,
+      actionHandler,
     );
     updateCardInstallments(
       previousCardConfig,
