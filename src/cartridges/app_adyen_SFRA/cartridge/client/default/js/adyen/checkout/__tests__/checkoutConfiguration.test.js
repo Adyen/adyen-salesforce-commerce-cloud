@@ -25,6 +25,15 @@ let applepay;
 let klarna;
 let querySelector;
 
+// Mirrors SFRA's spinner: start adds a veil to the element, stop removes every veil.
+function sfraSpinner() {
+  const $element = this;
+  return {
+    start: () => $element.append('<div class="veil"></div>'),
+    stop: () => $('.veil').remove(),
+  };
+}
+
 jest.mock('../../commons/httpClient', () => ({
   httpClient: jest.fn().mockImplementation(() => ({
     balance: 100,
@@ -632,6 +641,7 @@ describe('Klarna', () => {
 });
 
   describe('actionHandler', () => {
+    const originalSpinner = $.fn.spinner;
     let mount;
     let originalModal;
 
@@ -646,6 +656,7 @@ describe('Klarna', () => {
           </div>
         </div>
       `;
+      $.fn.spinner = sfraSpinner;
       originalModal = $.fn.modal;
       $.fn.modal = jest.fn();
       // adyen-web replaces the contents of the mount target
@@ -660,6 +671,7 @@ describe('Klarna', () => {
     });
 
     afterEach(() => {
+      $.fn.spinner = originalSpinner;
       $.fn.modal = originalModal;
     });
 
@@ -677,6 +689,120 @@ describe('Klarna', () => {
       const cancelButton = document.getElementById('cancelQrMethodsButton');
       expect(cancelButton).not.toBeNull();
       expect(cancelButton.classList.contains('invisible')).toBe(true);
+    });
+  });
+
+  describe('modal spinner', () => {
+    const originalSpinner = $.fn.spinner;
+    let originalModal;
+    let createFromAction;
+    let mount;
+    const veil = () => document.querySelectorAll('#adyenModalDialog > .veil');
+    const adyenWebConfiguration = () =>
+      window.AdyenWeb.AdyenCheckout.mock.calls.at(-1)[0];
+
+    beforeEach(async () => {
+      document.body.innerHTML = `
+        <input id="adyen-token" value="csrf-token" />
+        <div class="modal fade" id="action-modal" role="dialog">
+          <div class="modal-dialog" id="adyenModalDialog">
+            <div class="invisible" id="cancelQrMethodsButton"></div>
+            <div id="action-container"></div>
+          </div>
+        </div>
+      `;
+      $.fn.spinner = sfraSpinner;
+      originalModal = $.fn.modal;
+      $.fn.modal = jest.fn();
+      mount = jest.fn();
+      createFromAction = jest.fn(() => ({ mount }));
+      window.AdyenWeb = {
+        AdyenCheckout: jest.fn(async () => ({ createFromAction })),
+      };
+      window.paymentsDetailsURL = '/payments-details';
+      window.history.replaceState({}, '', '/');
+      await setCheckoutConfiguration({
+        email: window.customerEmail,
+        paymentMethodsResponse: { amount: { value: 150, currency: 'USD' } },
+      });
+    });
+
+    afterEach(() => {
+      $.fn.spinner = originalSpinner;
+      $.fn.modal = originalModal;
+    });
+
+    it('shows the spinner in the modal until the challenge has loaded', async () => {
+      await actionHandler({ type: 'threeDS2', subtype: 'challenge' });
+
+      expect(veil()).toHaveLength(1);
+      expect($.fn.modal).toHaveBeenCalledWith({ backdrop: 'static', keyboard: false });
+
+      adyenWebConfiguration().onActionHandled({
+        componentType: '3DS2Challenge',
+        actionDescription: '3DS2 challenge iframe loaded',
+      });
+
+      expect(veil()).toHaveLength(0);
+    });
+
+    it.each([
+      ['3DS2Fingerprint', '3DS2 fingerprint iframe loaded'],
+      ['scheme', 'performing-redirect'],
+    ])(
+      'keeps the spinner while %s has nothing to show (%s)',
+      async (componentType, actionDescription) => {
+        await actionHandler({ type: 'threeDS2' });
+
+        adyenWebConfiguration().onActionHandled({ componentType, actionDescription });
+
+        expect(veil()).toHaveLength(1);
+      },
+    );
+
+    it('removes the spinner if the action cannot be created', async () => {
+      window.AdyenWeb.AdyenCheckout.mockRejectedValueOnce(new Error('init failed'));
+
+      await expect(actionHandler({ type: 'threeDS2' })).rejects.toThrow('init failed');
+
+      expect(veil()).toHaveLength(0);
+      expect($.fn.modal).not.toHaveBeenCalled();
+    });
+
+    it('keeps the spinner after the challenge until the shopper is redirected', async () => {
+      $.ajax = jest.fn().mockResolvedValueOnce({
+        isFinal: true,
+        redirectUrl: '#redirected',
+      });
+
+      await store.checkoutConfiguration.onAdditionalDetails({ data: {} });
+
+      expect(window.location.hash).toBe('#redirected');
+      expect(veil()).toHaveLength(1);
+    });
+
+    it('shows one spinner from fingerprint through to the loaded challenge', async () => {
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+      adyenWebConfiguration().onActionHandled({
+        componentType: '3DS2Fingerprint',
+        actionDescription: '3DS2 fingerprint iframe loaded',
+      });
+      $.ajax = jest.fn().mockResolvedValueOnce({
+        isFinal: false,
+        action: { type: 'threeDS2', subtype: 'challenge' },
+      });
+
+      await store.checkoutConfiguration.onAdditionalDetails({ data: {} });
+
+      expect(createFromAction).toHaveBeenCalledTimes(2);
+      expect(veil()).toHaveLength(1);
+
+      adyenWebConfiguration().onActionHandled({
+        componentType: '3DS2Challenge',
+        actionDescription: '3DS2 challenge iframe loaded',
+      });
+
+      expect(veil()).toHaveLength(0);
     });
   });
 
