@@ -149,6 +149,11 @@
     background: white;
 }
 
+/* Gives the spinner room while the action has not rendered anything yet. */
+#adyenModalDialog:has(> .veil) {
+    min-height: 10rem;
+}
+
 #amazonModal {
     opacity: 0.95;
 }

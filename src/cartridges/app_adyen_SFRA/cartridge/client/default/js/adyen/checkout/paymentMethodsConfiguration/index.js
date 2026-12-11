@@ -16,12 +16,20 @@ const store = require('../../../../../../config/store');
 const helpers = require('../helpers');
 const { httpClient } = require('../../commons/httpClient');
 
-function getPaymentMethodsConfiguration(email, amount, AdyenPaymentMethods) {
+function getPaymentMethodsConfiguration(
+  email,
+  amount,
+  AdyenPaymentMethods,
+  actionHandler,
+) {
   const cardConfig = new CardConfig(store, helpers, email, amount).getConfig();
   const storedCardConfig = new StoredCardConfig(store, helpers).getConfig();
   const bcmcConfig = new BcmcConfig(store, helpers).getConfig();
   const boletoConfig = new BoletoConfig().getConfig();
-  const googlePayConfig = new GooglePayConfig(helpers).getConfig();
+  const googlePayConfig = new GooglePayConfig(
+    helpers,
+    actionHandler,
+  ).getConfig();
   const klarnaConfig = new KlarnaConfig(
     helpers,
     window.klarnaWidgetEnabled,

@@ -40,6 +40,17 @@ function getPaymentsDetailsResult(
   return result;
 }
 
+// Google Pay is submitted from the payment stage, so its shopper never reached
+// the place order stage and has to pick a payment method again.
+function getPaymentErrorStage(adyenPaymentInstrument) {
+  return [
+    constants.PAYMENTMETHODS.GOOGLEPAY,
+    constants.PAYMENTMETHODS.PAYWITHGOOGLE,
+  ].indexOf(adyenPaymentInstrument.custom.Adyen_Payment_Method_Variant) > -1
+    ? 'payment'
+    : 'placeOrder';
+}
+
 function handleOrderConfirm(
   adyenPaymentInstrument,
   result,
@@ -95,7 +106,11 @@ function handlePaymentsDetailsResult(
     order.custom.Adyen_pspReference = detailsResult.pspReference;
     order.custom.Adyen_eventCode = detailsResult.resultCode;
   });
-  return payment.handlePaymentError(order, 'placeOrder', options);
+  return payment.handlePaymentError(
+    order,
+    getPaymentErrorStage(adyenPaymentInstrument),
+    options,
+  );
 }
 
 function isOrderAlreadyProcessed(order) {
@@ -144,7 +159,11 @@ function showConfirmation(req, res, next) {
         AdyenLogs.error_log(
           `Could not call payment/details for failed order ${order.orderNo}`,
         );
-        return payment.handlePaymentError(order, 'placeOrder', options);
+        return payment.handlePaymentError(
+          order,
+          getPaymentErrorStage(adyenPaymentInstrument),
+          options,
+        );
       }
 
       clearForms.clearAdyenData(adyenPaymentInstrument);

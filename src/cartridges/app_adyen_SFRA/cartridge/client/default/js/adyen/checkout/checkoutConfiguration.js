@@ -13,11 +13,46 @@ async function handleOnChange(state) {
   store.componentsObj[type].stateData = state.data;
 }
 
+const MODAL_DIALOG = '#adyenModalDialog';
+
+function hasModalSpinner() {
+  return $(`${MODAL_DIALOG} > .veil`).length > 0;
+}
+
+function startModalSpinner() {
+  if (!hasModalSpinner()) {
+    $(MODAL_DIALOG).spinner().start();
+  }
+}
+
+function stopModalSpinner() {
+  if (hasModalSpinner()) {
+    $(MODAL_DIALOG).spinner().stop();
+  }
+}
+
+// A 3DS2 fingerprint renders nothing and a redirect leaves the page, so the
+// spinner stays until the next step shows something to the shopper.
+function handleOnActionHandled({ componentType, actionDescription } = {}) {
+  if (
+    componentType !== '3DS2Fingerprint' &&
+    actionDescription !== 'performing-redirect'
+  ) {
+    stopModalSpinner();
+  }
+}
+
 const actionHandler = async (action) => {
-  const checkout = await window.AdyenWeb.AdyenCheckout(
-    store.checkoutConfiguration,
-  );
-  checkout.createFromAction(action).mount('#action-container');
+  startModalSpinner();
+  try {
+    const checkout = await window.AdyenWeb.AdyenCheckout(
+      store.checkoutConfiguration,
+    );
+    checkout.createFromAction(action).mount('#action-container');
+  } catch (error) {
+    stopModalSpinner();
+    throw error;
+  }
   $('#action-modal').modal({ backdrop: 'static', keyboard: false });
   if (action.type === constants.ACTIONTYPE.QRCODE) {
     document
@@ -27,7 +62,7 @@ const actionHandler = async (action) => {
 };
 
 async function handleOnAdditionalDetails(state) {
-  $('#action-container').spinner().start();
+  startModalSpinner();
   const requestData = JSON.stringify({
     data: state.data,
     orderToken: window.orderToken,
@@ -43,9 +78,9 @@ async function handleOnAdditionalDetails(state) {
   if (!data.isFinal && typeof data.action === 'object') {
     await actionHandler(data.action);
   } else {
+    // The spinner stays on until the browser leaves the page.
     window.location.href = data.redirectUrl;
   }
-  $('#action-container').spinner().stop();
 }
 
 async function setCheckoutConfiguration({
@@ -59,6 +94,7 @@ async function setCheckoutConfiguration({
     email,
     amount || paymentMethodsResponse.amount,
     paymentMethodsResponse.AdyenPaymentMethods,
+    actionHandler,
   );
   const { disclaimerMessages } = paymentMethodsResponse;
   if (disclaimerMessages) {
@@ -74,6 +110,7 @@ async function setCheckoutConfiguration({
     showPayButton: false,
     onChange: handleOnChange,
     onAdditionalDetails: handleOnAdditionalDetails,
+    onActionHandled: handleOnActionHandled,
     clientKey: window.adyenClientKey,
     translations: adyenTranslations,
     amount: amount || paymentMethodsResponse.amount,
@@ -144,6 +181,7 @@ async function updateCheckoutAmount(amount, email) {
       email,
       amount,
       store.checkoutConfiguration.paymentMethodsResponse,
+      actionHandler,
     );
     updateCardInstallments(
       previousCardConfig,
