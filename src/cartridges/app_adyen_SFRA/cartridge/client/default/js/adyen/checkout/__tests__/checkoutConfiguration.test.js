@@ -692,12 +692,237 @@ describe('Klarna', () => {
     });
   });
 
-  describe('modal spinner', () => {
+  describe('action error recovery', () => {
     const originalSpinner = $.fn.spinner;
+    let originalModal;
+    let component;
+    let createFromAction;
+    let enableButtons;
+
+    beforeEach(() => {
+      document.body.innerHTML = `
+        <div class="error-message" style="display:none"><span class="error-message-text"></span></div>
+        <div id="action-modal"><div id="adyenModalDialog">
+          <div id="action-container"></div>
+          <div id="cancelQrMethodsButton" class="invisible"></div>
+        </div></div>
+      `;
+      window.adyenPaymentErrorMessage = 'Payment could not be completed. Please try again.';
+      $.fn.spinner = sfraSpinner;
+      originalModal = $.fn.modal;
+      $.fn.modal = jest.fn();
+      component = {
+        mount: jest.fn(() => $('#action-container').html('<iframe></iframe>')),
+        unmount: jest.fn(),
+      };
+      createFromAction = jest.fn(() => component);
+      $.ajax = jest.fn();
+      window.AdyenWeb.AdyenCheckout.mockResolvedValue({ createFromAction });
+      enableButtons = jest.fn();
+      $('body').on('checkout:enableButton.recovery', enableButtons);
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      $.fn.spinner = originalSpinner;
+      $.fn.modal = originalModal;
+      $('body').off('.recovery');
+      delete window.adyenPaymentErrorMessage;
+    });
+
+    it('does not open the modal for fingerprint-only actions', async () => {
+      const action = { type: 'threeDS2', subtype: 'fingerprint' };
+      await actionHandler(action);
+
+      expect(component.mount).toHaveBeenCalledWith('#action-container');
+      expect(createFromAction).toHaveBeenCalledWith(action, {
+        onActionHandled: expect.any(Function),
+        onError: expect.any(Function),
+      });
+      createFromAction.mock.calls[0][1].onActionHandled({
+        componentType: '3DS2Fingerprint',
+      });
+      expect($.fn.modal).not.toHaveBeenCalled();
+    });
+
+    it.each(['fingerprint', 'challenge'])(
+      'opens the modal when the challenge loads after a %s action',
+      async (subtype) => {
+        await actionHandler({ type: 'threeDS2', subtype });
+        expect($.fn.modal).not.toHaveBeenCalled();
+
+        createFromAction.mock.calls[0][1].onActionHandled({
+          componentType: '3DS2Challenge',
+        });
+
+        expect($.fn.modal).toHaveBeenCalledWith({
+          backdrop: 'static',
+          keyboard: false,
+        });
+        expect($('#adyenModalDialog > .veil')).toHaveLength(0);
+      },
+    );
+
+    it('recovers from fingerprint NETWORK_ERROR without submitting details or retrying', async () => {
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+      const error = {
+        name: 'NETWORK_ERROR',
+        options: { code: '903', cause: new Error('sensitive request') },
+        message: 'sensitive payment token',
+      };
+
+      createFromAction.mock.calls[0][1].onError(error);
+      createFromAction.mock.calls[0][1].onError(error);
+      createFromAction.mock.calls[0][1].onActionHandled({
+        componentType: '3DS2Challenge',
+      });
+
+      expect($('.veil')).toHaveLength(0);
+      expect($.fn.modal).toHaveBeenCalledWith('hide');
+      expect($.fn.modal).not.toHaveBeenCalledWith({
+        backdrop: 'static',
+        keyboard: false,
+      });
+      expect($('#action-container').children()).toHaveLength(0);
+      expect(component.unmount).toHaveBeenCalledTimes(1);
+      expect(enableButtons).toHaveBeenCalledWith(
+        expect.anything(),
+        '.next-step-button button',
+      );
+      expect($('.error-message').css('display')).not.toBe('none');
+      expect($('.error-message-text').text()).toBe(window.adyenPaymentErrorMessage);
+      expect(console.error).toHaveBeenCalledWith('Adyen checkout error', {
+        name: 'NETWORK_ERROR',
+        code: '903',
+      });
+      expect($.ajax).not.toHaveBeenCalled();
+      expect(createFromAction).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not show the payment error for errors outside an action', async () => {
+      await setCheckoutConfiguration({
+        email: 'test@example.com',
+        paymentMethodsResponse: { AdyenPaymentMethods: {} },
+      });
+
+      expect(store.checkoutConfiguration.onError).toBeUndefined();
+      expect($('.error-message').css('display')).toBe('none');
+      expect(enableButtons).not.toHaveBeenCalled();
+    });
+
+    it('ignores a late error from a replaced action component', async () => {
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+      const previousOnError = createFromAction.mock.calls[0][1].onError;
+      createFromAction.mockReturnValueOnce({ mount: jest.fn(), unmount: jest.fn() });
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+
+      previousOnError({ name: 'NETWORK_ERROR' });
+
+      expect($('.error-message').css('display')).toBe('none');
+      expect($.fn.modal).not.toHaveBeenCalledWith('hide');
+    });
+
+    it('does not log unsafe error names, codes, or payloads', async () => {
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+      createFromAction.mock.calls[0][1].onError({
+        name: 'NETWORK_ERROR\npayment-token',
+        options: { code: { token: 'sensitive' } },
+        message: 'sensitive',
+      });
+
+      expect(console.error).toHaveBeenCalledWith('Adyen checkout error', {
+        name: undefined,
+        code: undefined,
+      });
+    });
+
+    it('closes a loaded challenge modal when the SDK reports an error', async () => {
+      await actionHandler({ type: 'threeDS2', subtype: 'challenge' });
+      createFromAction.mock.calls[0][1].onActionHandled({
+        componentType: '3DS2Challenge',
+      });
+
+      createFromAction.mock.calls[0][1].onError({ name: 'NETWORK_ERROR' });
+
+      expect($.fn.modal).toHaveBeenLastCalledWith('hide');
+      expect($('#action-container').children()).toHaveLength(0);
+      expect($('.veil')).toHaveLength(0);
+      expect(component.unmount).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores a late challenge callback from a failed attempt after a manual retry', async () => {
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+      const previousCallback = createFromAction.mock.calls[0][1].onActionHandled;
+      createFromAction.mock.calls[0][1].onError({ name: 'NETWORK_ERROR' });
+      const nextComponent = { mount: jest.fn(), unmount: jest.fn() };
+      createFromAction.mockReturnValueOnce(nextComponent);
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+      $.fn.modal.mockClear();
+
+      previousCallback({ componentType: '3DS2Challenge' });
+
+      expect($.fn.modal).not.toHaveBeenCalled();
+      expect($('body > .veil')).toHaveLength(1);
+
+      createFromAction.mock.calls[1][1].onActionHandled({
+        componentType: '3DS2Challenge',
+      });
+      expect($.fn.modal).toHaveBeenCalledWith({
+        backdrop: 'static',
+        keyboard: false,
+      });
+      expect($('#adyenModalDialog > .veil')).toHaveLength(0);
+    });
+
+    it.each(['initialization', 'mount'])('recovers from action %s failure', async (stage) => {
+      const error = new Error('Action failed');
+      if (stage === 'initialization') {
+        window.AdyenWeb.AdyenCheckout.mockRejectedValueOnce(error);
+      } else {
+        component.mount.mockImplementationOnce(() => { throw error; });
+      }
+
+      await expect(actionHandler({ type: 'threeDS2', subtype: 'fingerprint' }))
+        .rejects.toThrow('Action failed');
+
+      expect($('.veil')).toHaveLength(0);
+      expect($.fn.modal).toHaveBeenCalledWith('hide');
+      expect($('.error-message-text').text()).toBe(window.adyenPaymentErrorMessage);
+    });
+
+    it('recovers when additional-details submission rejects', async () => {
+      await actionHandler({ type: 'threeDS2', subtype: 'challenge' });
+      $.ajax.mockRejectedValueOnce(new Error('Details failed'));
+
+      await store.checkoutConfiguration.onAdditionalDetails({ data: {} });
+
+      expect($('.veil')).toHaveLength(0);
+      expect($('#adyenModalDialog > .veil')).toHaveLength(0);
+      expect($.fn.modal).toHaveBeenCalledWith('hide');
+      expect($('.error-message-text').text()).toBe(window.adyenPaymentErrorMessage);
+      expect($.ajax).toHaveBeenCalledTimes(1);
+      expect(createFromAction).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['qrCode', 'voucher', 'await'])('preserves immediate modal opening for %s', async (type) => {
+      await actionHandler({ type });
+
+      expect($.fn.modal).toHaveBeenCalledWith({
+        backdrop: 'static',
+        keyboard: false,
+      });
+    });
+  });
+
+  describe('action spinner', () => {
+    const originalSpinner = $.fn.spinner;
+    const originalGlobalSpinner = $.spinner;
     let originalModal;
     let createFromAction;
     let mount;
-    const veil = () => document.querySelectorAll('#adyenModalDialog > .veil');
+    const veil = () => document.querySelectorAll('.veil');
+    const pageVeil = () => document.querySelectorAll('body > .veil');
+    const modalVeil = () => document.querySelectorAll('#adyenModalDialog > .veil');
     const adyenWebConfiguration = () =>
       window.AdyenWeb.AdyenCheckout.mock.calls.at(-1)[0];
 
@@ -712,6 +937,8 @@ describe('Klarna', () => {
         </div>
       `;
       $.fn.spinner = sfraSpinner;
+      $.spinner = () => ({ stop: () => $('.veil').remove() });
+      jest.spyOn(console, 'error').mockImplementation(() => {});
       originalModal = $.fn.modal;
       $.fn.modal = jest.fn();
       mount = jest.fn();
@@ -729,14 +956,16 @@ describe('Klarna', () => {
 
     afterEach(() => {
       $.fn.spinner = originalSpinner;
+      $.spinner = originalGlobalSpinner;
       $.fn.modal = originalModal;
     });
 
-    it('shows the spinner in the modal until the challenge has loaded', async () => {
+    it('waits for the challenge to load before showing its modal', async () => {
       await actionHandler({ type: 'threeDS2', subtype: 'challenge' });
 
-      expect(veil()).toHaveLength(1);
-      expect($.fn.modal).toHaveBeenCalledWith({ backdrop: 'static', keyboard: false });
+      expect(pageVeil()).toHaveLength(1);
+      expect(modalVeil()).toHaveLength(0);
+      expect($.fn.modal).not.toHaveBeenCalled();
 
       adyenWebConfiguration().onActionHandled({
         componentType: '3DS2Challenge',
@@ -744,6 +973,7 @@ describe('Klarna', () => {
       });
 
       expect(veil()).toHaveLength(0);
+      expect($.fn.modal).toHaveBeenCalledWith({ backdrop: 'static', keyboard: false });
     });
 
     it.each([
@@ -766,10 +996,53 @@ describe('Klarna', () => {
       await expect(actionHandler({ type: 'threeDS2' })).rejects.toThrow('init failed');
 
       expect(veil()).toHaveLength(0);
+      expect($.fn.modal).toHaveBeenCalledWith('hide');
+    });
+
+    it('shows the spinner in the modal for actions rendered in the modal', async () => {
+      await actionHandler({ type: constants.ACTIONTYPE.QRCODE });
+
+      expect(modalVeil()).toHaveLength(1);
+      expect(pageVeil()).toHaveLength(0);
+      expect($.fn.modal).toHaveBeenCalledWith({ backdrop: 'static', keyboard: false });
+    });
+
+    it('shows a page spinner without the modal while redirecting', async () => {
+      await actionHandler({ type: 'redirect', url: 'https://example.com' });
+      adyenWebConfiguration().onActionHandled({
+        componentType: 'redirect',
+        actionDescription: 'performing-redirect',
+      });
+
+      expect(mount).toHaveBeenCalledWith('#action-container');
+      expect(pageVeil()).toHaveLength(1);
+      expect(modalVeil()).toHaveLength(0);
+      expect($.fn.modal).not.toHaveBeenCalled();
+    });
+
+    it('shows a page spinner through a frictionless flow until the redirect', async () => {
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+      adyenWebConfiguration().onActionHandled({
+        componentType: '3DS2Fingerprint',
+        actionDescription: '3DS2 fingerprint iframe loaded',
+      });
+      $.ajax = jest.fn().mockResolvedValueOnce({
+        isFinal: true,
+        redirectUrl: '#frictionless',
+      });
+
+      expect(pageVeil()).toHaveLength(1);
+
+      await store.checkoutConfiguration.onAdditionalDetails({ data: {} });
+
+      expect(window.location.hash).toBe('#frictionless');
+      expect(pageVeil()).toHaveLength(1);
+      expect(modalVeil()).toHaveLength(0);
       expect($.fn.modal).not.toHaveBeenCalled();
     });
 
     it('keeps the spinner after the challenge until the shopper is redirected', async () => {
+      $('#action-modal').addClass('show');
       $.ajax = jest.fn().mockResolvedValueOnce({
         isFinal: true,
         redirectUrl: '#redirected',
@@ -778,7 +1051,30 @@ describe('Klarna', () => {
       await store.checkoutConfiguration.onAdditionalDetails({ data: {} });
 
       expect(window.location.hash).toBe('#redirected');
-      expect(veil()).toHaveLength(1);
+      expect(modalVeil()).toHaveLength(1);
+      expect(pageVeil()).toHaveLength(0);
+    });
+
+    it.each([
+      ['the challenge loads', () => adyenWebConfiguration().onActionHandled({
+        componentType: '3DS2Challenge',
+        actionDescription: '3DS2 challenge iframe loaded',
+      })],
+      ['the action fails', () => createFromAction.mock.calls[0][1].onError({ name: 'NETWORK_ERROR' })],
+    ])('removes the page spinner when %s with a spinner that only clears its own veil', async (_, settle) => {
+      $.fn.spinner = function scopedSpinner() {
+        const $element = this;
+        return {
+          start: () => $element.append('<div class="veil"></div>'),
+          stop: () => $element.children('.veil').remove(),
+        };
+      };
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+      expect(pageVeil()).toHaveLength(1);
+
+      settle();
+
+      expect(veil()).toHaveLength(0);
     });
 
     it('shows one spinner from fingerprint through to the loaded challenge', async () => {

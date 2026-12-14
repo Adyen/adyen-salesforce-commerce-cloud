@@ -15,6 +15,7 @@ describe('Google Pay at the end of checkout', () => {
   let submit;
   const originalModal = $.fn.modal;
   const originalSpinner = $.fn.spinner;
+  const originalGlobalSpinner = $.spinner;
   const state = { data: { paymentMethod: { type: 'googlepay' } } };
   const amount = { value: 150, currency: 'EUR' };
 
@@ -35,6 +36,8 @@ describe('Google Pay at the end of checkout', () => {
     document.querySelector('#showConfirmationForm').submit = submit;
     $.fn.modal = jest.fn();
     $.fn.spinner = jest.fn(() => ({ start: jest.fn(), stop: jest.fn() }));
+    $.spinner = jest.fn(() => ({ stop: jest.fn() }));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
     mount = jest.fn();
     createFromAction = jest.fn(() => ({ mount }));
     window.AdyenWeb = {
@@ -57,6 +60,8 @@ describe('Google Pay at the end of checkout', () => {
   afterEach(() => {
     $.fn.modal = originalModal;
     $.fn.spinner = originalSpinner;
+    $.spinner = originalGlobalSpinner;
+    jest.restoreAllMocks();
   });
 
   it('renders a Google Pay 3DS challenge in the modal, not inline', async () => {
@@ -74,8 +79,15 @@ describe('Google Pay at the end of checkout', () => {
       actions,
     );
 
-    expect(createFromAction).toHaveBeenCalledWith(action);
+    expect(createFromAction).toHaveBeenCalledWith(action, {
+      onActionHandled: expect.any(Function),
+      onError: expect.any(Function),
+    });
     expect(mount).toHaveBeenCalledWith('#action-container');
+    expect($.fn.modal).not.toHaveBeenCalled();
+    createFromAction.mock.calls[0][1].onActionHandled({
+      componentType: '3DS2Challenge',
+    });
     expect($.fn.modal).toHaveBeenCalledWith({
       backdrop: 'static',
       keyboard: false,
@@ -114,6 +126,9 @@ describe('Google Pay at the end of checkout', () => {
 
     expect(modal.parentElement).toBe(document.body);
     expect(document.querySelectorAll('#action-modal')).toHaveLength(1);
+    createFromAction.mock.calls[0][1].onActionHandled({
+      componentType: '3DS2Challenge',
+    });
     expect($.fn.modal).toHaveBeenCalledTimes(1);
   });
 
@@ -193,7 +208,10 @@ describe('Google Pay at the end of checkout', () => {
       actions,
     );
 
-    expect(createFromAction).toHaveBeenCalledWith(action);
+    expect(createFromAction).toHaveBeenCalledWith(action, {
+      onActionHandled: expect.any(Function),
+      onError: expect.any(Function),
+    });
     expect(submit).not.toHaveBeenCalled();
   });
 
@@ -220,7 +238,10 @@ describe('Google Pay at the end of checkout', () => {
         actions,
       );
 
-      expect(createFromAction).toHaveBeenCalledWith(action);
+      expect(createFromAction).toHaveBeenCalledWith(action, {
+        onActionHandled: expect.any(Function),
+        onError: expect.any(Function),
+      });
       expect(component.handleAction).not.toHaveBeenCalled();
       expect(actions.reject).not.toHaveBeenCalled();
     },
@@ -247,8 +268,17 @@ describe('Google Pay at the end of checkout', () => {
     const details = { details: { threeDSResult: 'fingerprint-result' } };
     await modalConfiguration.onAdditionalDetails({ data: details });
 
-    expect(createFromAction).toHaveBeenNthCalledWith(1, fingerprint);
-    expect(createFromAction).toHaveBeenNthCalledWith(2, challenge);
+    expect(createFromAction).toHaveBeenNthCalledWith(1, fingerprint, {
+      onActionHandled: expect.any(Function),
+      onError: expect.any(Function),
+    });
+    expect(createFromAction).toHaveBeenNthCalledWith(2, challenge, {
+      onActionHandled: expect.any(Function),
+      onError: expect.any(Function),
+    });
+    createFromAction.mock.calls[1][1].onActionHandled({
+      componentType: '3DS2Challenge',
+    });
     expect($.ajax.mock.calls[1][0]).toMatchObject({
       url: window.paymentsDetailsURL,
       method: 'POST',
@@ -267,7 +297,7 @@ describe('Google Pay at the end of checkout', () => {
     expect(window.location.hash).toBe('#confirmed');
     expect(component.handleAction).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
-    expect($.fn.modal).toHaveBeenCalledTimes(2);
+    expect($.fn.modal).toHaveBeenCalledTimes(1);
   });
 
   it.each(['Refused', 'Cancelled'])(
