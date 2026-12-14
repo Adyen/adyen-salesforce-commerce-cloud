@@ -276,7 +276,7 @@ async function overridePlaceOrderRequest(url) {
       }
     } else if (data.adyenAction) {
       window.orderToken = data.orderToken;
-      actionHandler(data.adyenAction);
+      await actionHandler(data.adyenAction);
     } else {
       handleSfraRedirect(data);
     }
@@ -400,7 +400,11 @@ function handlePaymentAction() {
     if (isPlaceOrderUrl && shouldResend) {
       xhr.abort();
       shouldResend = false;
-      await overridePlaceOrderRequest(settings.url);
+      try {
+        await overridePlaceOrderRequest(settings.url);
+      } finally {
+        shouldResend = true;
+      }
     }
   });
 

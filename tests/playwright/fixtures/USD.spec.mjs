@@ -69,6 +69,48 @@ for (const environment of environments) {
       await checkoutPage.expectSuccess();
     });
 
+    test('Card fingerprint network failure recovers checkout @quick', async ({page}) => {
+      const placeOrderRequests = [];
+      const detailsRequests = [];
+      let fingerprintRequests = 0;
+      page.on('request', (request) => {
+        if (request.method() !== 'POST') {
+          return;
+        }
+        if (request.url().includes('CheckoutServices-PlaceOrder')) {
+          placeOrderRequests.push(request);
+        }
+        if (request.url().includes('Adyen-PaymentsDetails')) {
+          detailsRequests.push(request);
+        }
+      });
+      await page.route('**/submitThreeDS2Fingerprint*', async (route) => {
+        fingerprintRequests += 1;
+        try {
+          await expect(page.locator('#action-modal')).toBeHidden();
+        } finally {
+          await route.abort('failed');
+        }
+      });
+
+      await cards.doCardPayment(cardData.threeDs2);
+      await checkoutPage.completeCheckout();
+
+      await expect(page.locator('.error-message')).toBeVisible();
+      const genericError = await page.evaluate(() => window.adyenPaymentErrorMessage);
+      expect(genericError).toBeTruthy();
+      await expect(checkoutPage.errorMessage).toHaveText(genericError);
+      await expect(page.locator('#action-modal')).toBeHidden();
+      await expect(page.locator('.modal-backdrop')).toHaveCount(0);
+      await expect(page.locator('.veil')).toHaveCount(0);
+      await expect(page.locator('#action-container')).toBeEmpty();
+      await expect(checkoutPage.placeOrderButton).toBeEnabled();
+      await expect(checkoutPage.thankYouMessage).toHaveCount(0);
+      expect(fingerprintRequests).toBe(1);
+      expect(placeOrderRequests).toHaveLength(1);
+      expect(detailsRequests).toHaveLength(0);
+    });
+
     test('Card payment data-only success', async () => {
       await cards.doCardPayment(cardData.dataOnly);
       await checkoutPage.completeCheckout();

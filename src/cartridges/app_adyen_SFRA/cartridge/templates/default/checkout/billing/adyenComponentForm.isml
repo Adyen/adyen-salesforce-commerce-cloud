@@ -43,6 +43,7 @@
 
       window.giftCardWarningMessage = "${Resource.msg('message.error.giftcard.removed', 'error', null)}";
       window.giftCardErrorMessage = "${Resource.msg('message.error.giftcard', 'error', null)}";
+      window.adyenPaymentErrorMessage = "<isprint value="${Resource.msg('error.payment.not.valid', 'checkout', null)}" encoding="jsblock"/>";
       window.removeGiftCardButtonText = "${Resource.msg('remove.giftCard', 'adyen', null)}";
 </script>
 
