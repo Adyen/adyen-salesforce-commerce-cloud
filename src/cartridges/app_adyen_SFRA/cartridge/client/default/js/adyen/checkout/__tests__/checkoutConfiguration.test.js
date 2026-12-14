@@ -694,11 +694,9 @@ describe('Klarna', () => {
 
   describe('action error recovery', () => {
     const originalSpinner = $.fn.spinner;
-    let originalGlobalSpinner;
     let originalModal;
     let component;
     let createFromAction;
-    let stop;
     let enableButtons;
 
     beforeEach(() => {
@@ -711,9 +709,6 @@ describe('Klarna', () => {
       `;
       window.adyenPaymentErrorMessage = 'Payment could not be completed. Please try again.';
       $.fn.spinner = sfraSpinner;
-      originalGlobalSpinner = $.spinner;
-      stop = jest.fn(() => $('.veil').remove());
-      $.spinner = jest.fn(() => ({ stop }));
       originalModal = $.fn.modal;
       $.fn.modal = jest.fn();
       component = {
@@ -730,7 +725,6 @@ describe('Klarna', () => {
 
     afterEach(() => {
       $.fn.spinner = originalSpinner;
-      $.spinner = originalGlobalSpinner;
       $.fn.modal = originalModal;
       $('body').off('.recovery');
       delete window.adyenPaymentErrorMessage;
@@ -783,7 +777,7 @@ describe('Klarna', () => {
         componentType: '3DS2Challenge',
       });
 
-      expect(stop).toHaveBeenCalled();
+      expect($('.veil')).toHaveLength(0);
       expect($.fn.modal).toHaveBeenCalledWith('hide');
       expect($.fn.modal).not.toHaveBeenCalledWith({
         backdrop: 'static',
@@ -852,7 +846,7 @@ describe('Klarna', () => {
 
       expect($.fn.modal).toHaveBeenLastCalledWith('hide');
       expect($('#action-container').children()).toHaveLength(0);
-      expect(stop).toHaveBeenCalled();
+      expect($('.veil')).toHaveLength(0);
       expect(component.unmount).toHaveBeenCalledTimes(1);
     });
 
@@ -891,7 +885,7 @@ describe('Klarna', () => {
       await expect(actionHandler({ type: 'threeDS2', subtype: 'fingerprint' }))
         .rejects.toThrow('Action failed');
 
-      expect(stop).toHaveBeenCalled();
+      expect($('.veil')).toHaveLength(0);
       expect($.fn.modal).toHaveBeenCalledWith('hide');
       expect($('.error-message-text').text()).toBe(window.adyenPaymentErrorMessage);
     });
@@ -902,7 +896,7 @@ describe('Klarna', () => {
 
       await store.checkoutConfiguration.onAdditionalDetails({ data: {} });
 
-      expect(stop).toHaveBeenCalled();
+      expect($('.veil')).toHaveLength(0);
       expect($('#adyenModalDialog > .veil')).toHaveLength(0);
       expect($.fn.modal).toHaveBeenCalledWith('hide');
       expect($('.error-message-text').text()).toBe(window.adyenPaymentErrorMessage);
@@ -1059,6 +1053,28 @@ describe('Klarna', () => {
       expect(window.location.hash).toBe('#redirected');
       expect(modalVeil()).toHaveLength(1);
       expect(pageVeil()).toHaveLength(0);
+    });
+
+    it.each([
+      ['the challenge loads', () => adyenWebConfiguration().onActionHandled({
+        componentType: '3DS2Challenge',
+        actionDescription: '3DS2 challenge iframe loaded',
+      })],
+      ['the action fails', () => createFromAction.mock.calls[0][1].onError({ name: 'NETWORK_ERROR' })],
+    ])('removes the page spinner when %s with a spinner that only clears its own veil', async (_, settle) => {
+      $.fn.spinner = function scopedSpinner() {
+        const $element = this;
+        return {
+          start: () => $element.append('<div class="veil"></div>'),
+          stop: () => $element.children('.veil').remove(),
+        };
+      };
+      await actionHandler({ type: 'threeDS2', subtype: 'fingerprint' });
+      expect(pageVeil()).toHaveLength(1);
+
+      settle();
+
+      expect(veil()).toHaveLength(0);
     });
 
     it('shows one spinner from fingerprint through to the loaded challenge', async () => {

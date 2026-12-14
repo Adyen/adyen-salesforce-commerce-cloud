@@ -38,10 +38,15 @@ function startActionSpinner(action) {
   }
 }
 
-// SFRA's stop removes every veil, whichever element it was started on.
+// Stopping on both targets keeps this working with spinner overrides that only
+// remove the veil inside their own element, unlike SFRA's global removal.
+function removeActionSpinner() {
+  $(`${MODAL_DIALOG}, body`).spinner().stop();
+}
+
 function stopActionSpinner() {
   if (hasActionSpinner()) {
-    $(MODAL_DIALOG).spinner().stop();
+    removeActionSpinner();
   }
 }
 
@@ -54,7 +59,7 @@ function sanitizeErrorIdentifier(value) {
 }
 
 function handleOnError(error = {}) {
-  $.spinner().stop();
+  removeActionSpinner();
   actionComponent?.unmount?.();
   actionComponent = null;
   $('#action-modal').modal('hide');
