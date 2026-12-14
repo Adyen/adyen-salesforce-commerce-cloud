@@ -84,10 +84,31 @@ for (const environment of environments) {
           detailsRequests.push(request);
         }
       });
+      // The test card's issuer can skip fingerprinting and go straight to the
+      // challenge, so the action is replaced with a fingerprint. Without a
+      // threeDSMethodUrl, adyen-web skips the issuer iframe and calls
+      // submitThreeDS2Fingerprint right away.
+      await page.route('**/CheckoutServices-PlaceOrder*', async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        if (json.adyenAction) {
+          json.adyenAction = {
+            type: 'threeDS2',
+            subtype: 'fingerprint',
+            paymentMethodType: json.adyenAction.paymentMethodType || 'scheme',
+            paymentData: json.adyenAction.paymentData || 'e2e-payment-data',
+            token: Buffer.from(
+              JSON.stringify({ threeDSServerTransID: 'e2e' }),
+            ).toString('base64'),
+          };
+        }
+        await route.fulfill({ response, json });
+      });
       await page.route('**/submitThreeDS2Fingerprint*', async (route) => {
         fingerprintRequests += 1;
         try {
           await expect(page.locator('#action-modal')).toBeHidden();
+          await expect(page.locator('body > .veil')).toHaveCount(1);
         } finally {
           await route.abort('failed');
         }
