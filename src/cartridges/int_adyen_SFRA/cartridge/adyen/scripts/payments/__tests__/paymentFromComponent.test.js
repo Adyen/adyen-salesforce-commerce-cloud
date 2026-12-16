@@ -214,6 +214,7 @@ describe('Payment from Component - express address', () => {
   let AdyenHelper;
   let adyenCheckout;
   let basketCalculationHelpers;
+  let AdyenLogs;
   let basket;
 
   function expressRequest() {
@@ -253,6 +254,7 @@ describe('Payment from Component - express address', () => {
     AdyenHelper = require('*/cartridge/adyen/utils/adyenHelper');
     adyenCheckout = require('*/cartridge/adyen/scripts/payments/adyenCheckout');
     basketCalculationHelpers = require('*/cartridge/scripts/helpers/basketCalculationHelpers');
+    AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
 
     basket = BasketMgr.getCurrentBasket();
     const shipment = { ...basket.getDefaultShipment(), shippingMethodID: 'ground' };
@@ -283,6 +285,7 @@ describe('Payment from Component - express address', () => {
       basketCalculationHelpers.calculateTotals.mock.invocationCallOrder[0],
     ).toBeLessThan(basket.createPaymentInstrument.mock.invocationCallOrder[0]);
     expect(adyenCheckout.createPaymentRequest).toHaveBeenCalled();
+    expect(AdyenLogs.warning_log).not.toHaveBeenCalled();
   });
 
   it('creates the payment instrument with the total recalculated for the submitted address', () => {
@@ -298,6 +301,9 @@ describe('Payment from Component - express address', () => {
       recalculatedTotal,
     );
     expect(adyenCheckout.createPaymentRequest).toHaveBeenCalled();
+    expect(AdyenLogs.warning_log).toHaveBeenCalledWith(
+      expect.stringContaining('100 USD -> 110 USD'),
+    );
   });
 
   it('rejects the payment when the shipping method does not apply to the submitted address', () => {
@@ -310,5 +316,7 @@ describe('Payment from Component - express address', () => {
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ error: true, errorType: 'AdyenError' }),
     );
+    expect(AdyenLogs.warning_log).toHaveBeenCalled();
+    expect(AdyenLogs.fatal_log).not.toHaveBeenCalled();
   });
 });
