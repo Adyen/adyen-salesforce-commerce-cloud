@@ -13,6 +13,8 @@ const AdyenConfigs = require('*/cartridge/adyen/utils/adyenConfigs');
 const AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
 const GiftCardsHelper = require('*/cartridge/adyen/utils/giftCardsHelper');
 const setErrorType = require('*/cartridge/adyen/logs/setErrorType');
+const { AdyenError } = require('*/cartridge/adyen/logs/adyenError');
+const basketCalculationHelpers = require('*/cartridge/scripts/helpers/basketCalculationHelpers');
 const {
   cancelPartialPaymentOrderHelper,
 } = require('*/cartridge/adyen/scripts/partialPayments/cancelPartialPaymentOrder');
@@ -164,10 +166,30 @@ function isExpressPayment(reqDataObj) {
   return reqDataObj.paymentType === 'express';
 }
 
-function handleExpressPayment(reqDataObj, currentBasket) {
-  if (isExpressPayment(reqDataObj)) {
-    setBillingAndShippingAddress(reqDataObj, currentBasket);
+function validateExpressShippingMethod(currentBasket) {
+  const shipment = currentBasket.getDefaultShipment();
+  const applicableMethods = AdyenHelper.getApplicableShippingMethods(shipment);
+  const isApplicable = applicableMethods?.some(
+    (method) => method.ID === shipment.shippingMethodID,
+  );
+  if (!isApplicable) {
+    throw new AdyenError(
+      'Selected shipping method is not applicable to the express shipping address',
+    );
   }
+}
+
+// The payment amount is taken from the basket total, so the submitted
+// address has to be applied and priced before the payment instrument exists.
+function handleExpressPayment(reqDataObj, currentBasket) {
+  if (!isExpressPayment(reqDataObj)) {
+    return;
+  }
+  setBillingAndShippingAddress(reqDataObj, currentBasket);
+  validateExpressShippingMethod(currentBasket);
+  Transaction.wrap(() => {
+    basketCalculationHelpers.calculateTotals(currentBasket);
+  });
 }
 
 function canSkipSummaryPage(reqDataObj) {
@@ -217,6 +239,7 @@ function paymentFromComponent(req, res, next) {
     const currentBasket = isExpressPdp
       ? BasketMgr.getTemporaryBasket(session.privacy.temporaryBasketId)
       : BasketMgr.getCurrentBasket();
+    handleExpressPayment(reqDataObj, currentBasket);
     let paymentInstrument;
     Transaction.wrap(() => {
       collections.forEach(currentBasket.getPaymentInstruments(), (item) => {
@@ -243,7 +266,6 @@ function paymentFromComponent(req, res, next) {
       }
     });
 
-    handleExpressPayment(reqDataObj, currentBasket);
     const order = AdyenHelper.createOrder(currentBasket);
     session.privacy.orderNo = order.orderNo;
     cacheOrderForBasketRestore(req, order, reqDataObj, isExpressPdp);
