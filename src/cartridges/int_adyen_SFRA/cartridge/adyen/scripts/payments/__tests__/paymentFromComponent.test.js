@@ -208,3 +208,115 @@ describe('Payment from Component', () => {
     expect(req.session.privacyCache.set).not.toHaveBeenCalled();
   });
 });
+
+describe('Payment from Component - express address', () => {
+  let BasketMgr;
+  let AdyenHelper;
+  let adyenCheckout;
+  let basketCalculationHelpers;
+  let AdyenLogs;
+  let basket;
+
+  function expressRequest() {
+    req.form.data = JSON.stringify({
+      paymentMethod: { type: 'googlepay' },
+      paymentType: 'express',
+      customer: {
+        billingAddressDetails: {
+          firstName: 'firstName',
+          lastName: 'lastName',
+          address1: 'address1',
+          city: 'San Francisco',
+          countryCode: { value: 'US' },
+          postalCode: '94105',
+        },
+        profile: {
+          email: 'email@example.com',
+          firstName: 'firstName',
+          lastName: 'lastName',
+          phone: '1234567890',
+        },
+        addressBook: {
+          preferredAddress: {
+            address1: 'address1',
+            city: 'San Francisco',
+            countryCode: { value: 'US' },
+            postalCode: '94105',
+            stateCode: 'CA',
+          },
+        },
+      },
+    });
+  }
+
+  beforeEach(() => {
+    BasketMgr = require('dw/order/BasketMgr');
+    AdyenHelper = require('*/cartridge/adyen/utils/adyenHelper');
+    adyenCheckout = require('*/cartridge/adyen/scripts/payments/adyenCheckout');
+    basketCalculationHelpers = require('*/cartridge/scripts/helpers/basketCalculationHelpers');
+    AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
+
+    basket = BasketMgr.getCurrentBasket();
+    const shipment = { ...basket.getDefaultShipment(), shippingMethodID: 'ground' };
+    basket.getDefaultShipment = jest.fn(() => shipment);
+    basket.totalGrossPrice = { value: 100, currencyCode: 'USD' };
+    BasketMgr.getCurrentBasket.mockReturnValue(basket);
+
+    AdyenHelper.getApplicableShippingMethods = jest.fn(() => [{ ID: 'ground' }]);
+    AdyenHelper.createOrder.mockReturnValue({
+      orderNo: 'mocked_orderNo',
+      orderToken: 'mocked_orderToken',
+      custom: { Adyen_eventCode: null },
+    });
+    adyenCheckout.createPaymentRequest.mockReturnValue({ resultCode: 'Authorised' });
+  });
+
+  afterEach(() => {
+    BasketMgr.getCurrentBasket.mockReset();
+    basketCalculationHelpers.calculateTotals.mockReset();
+  });
+
+  it('recalculates the basket before creating the payment instrument', () => {
+    expressRequest();
+    paymentFromComponent(req, res, jest.fn());
+
+    expect(basketCalculationHelpers.calculateTotals).toHaveBeenCalledWith(basket);
+    expect(
+      basketCalculationHelpers.calculateTotals.mock.invocationCallOrder[0],
+    ).toBeLessThan(basket.createPaymentInstrument.mock.invocationCallOrder[0]);
+    expect(adyenCheckout.createPaymentRequest).toHaveBeenCalled();
+    expect(AdyenLogs.warning_log).not.toHaveBeenCalled();
+  });
+
+  it('creates the payment instrument with the total recalculated for the submitted address', () => {
+    const recalculatedTotal = { value: 110, currencyCode: 'USD' };
+    basketCalculationHelpers.calculateTotals.mockImplementation((b) => {
+      b.totalGrossPrice = recalculatedTotal;
+    });
+    expressRequest();
+    paymentFromComponent(req, res, jest.fn());
+
+    expect(basket.createPaymentInstrument).toHaveBeenCalledWith(
+      expect.anything(),
+      recalculatedTotal,
+    );
+    expect(adyenCheckout.createPaymentRequest).toHaveBeenCalled();
+    expect(AdyenLogs.warning_log).toHaveBeenCalledWith(
+      expect.stringContaining('100 USD -> 110 USD'),
+    );
+  });
+
+  it('rejects the payment when the shipping method does not apply to the submitted address', () => {
+    AdyenHelper.getApplicableShippingMethods = jest.fn(() => [{ ID: 'express' }]);
+    expressRequest();
+    paymentFromComponent(req, res, jest.fn());
+
+    expect(AdyenHelper.createOrder).not.toHaveBeenCalled();
+    expect(adyenCheckout.createPaymentRequest).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: true, errorType: 'AdyenError' }),
+    );
+    expect(AdyenLogs.warning_log).toHaveBeenCalled();
+    expect(AdyenLogs.fatal_log).not.toHaveBeenCalled();
+  });
+});
