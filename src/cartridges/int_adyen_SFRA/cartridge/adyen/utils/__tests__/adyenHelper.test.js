@@ -63,6 +63,12 @@ describe('savePaymentDetails', () => {
     expect(order.custom.Adyen_value).toBe('0');
   });
 
+  it('should keep an Adyen_value that is already set', () => {
+    order.custom.Adyen_value = '1000';
+    savePaymentDetails(paymentInstrument, order, result);
+    expect(order.custom.Adyen_value).toBe('1000');
+  });
+
   it('should set Adyen_donationToken if present', () => {
     result.donationToken = 'donation-token-123';
     savePaymentDetails(paymentInstrument, order, result);

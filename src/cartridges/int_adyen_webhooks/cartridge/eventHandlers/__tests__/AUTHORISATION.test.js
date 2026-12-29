@@ -9,6 +9,9 @@ jest.mock('*/cartridge/adyen/logs/adyenCustomLogs', () => ({
 jest.mock('../../utils/paymentUtils', () => ({
   placeOrder: jest.fn()
 }));
+jest.mock('../../utils/webhookPaymentDetails', () => ({
+  savePaymentDetailsFromWebhook: jest.fn()
+}));
 jest.mock('../../utils/webhookUtils', () => ({
   isWebhookSuccessful: jest.fn()
 }));
