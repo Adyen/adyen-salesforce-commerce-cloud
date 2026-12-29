@@ -13,12 +13,111 @@ async function handleOnChange(state) {
   store.componentsObj[type].stateData = state.data;
 }
 
+const MODAL_DIALOG = '#adyenModalDialog';
+let actionComponent;
+
+function hasActionSpinner() {
+  return $(`${MODAL_DIALOG} > .veil, body > .veil`).length > 0;
+}
+
+// These actions show nothing in the modal up front: a redirect leaves the page,
+// and a 3DS2 action opens the modal only once a challenge loads, so the spinner
+// covers the page instead.
+const PAGE_SPINNER_ACTIONS = new Set(['threeDS2', 'redirect']);
+
+function getSpinnerTarget(action) {
+  const isModalOpen = $('#action-modal').hasClass('show');
+  return isModalOpen || (action && !PAGE_SPINNER_ACTIONS.has(action.type))
+    ? MODAL_DIALOG
+    : 'body';
+}
+
+function startActionSpinner(action) {
+  if (!hasActionSpinner()) {
+    $(getSpinnerTarget(action)).spinner().start();
+  }
+}
+
+// Stopping on both targets keeps this working with spinner overrides that only
+// remove the veil inside their own element, unlike SFRA's global removal.
+function removeActionSpinner() {
+  $(`${MODAL_DIALOG}, body`).spinner().stop();
+}
+
+function stopActionSpinner() {
+  if (hasActionSpinner()) {
+    removeActionSpinner();
+  }
+}
+
+function sanitizeErrorIdentifier(value) {
+  const identifier = typeof value === 'number' ? String(value) : value;
+  return typeof identifier === 'string' &&
+    /^[a-zA-Z0-9_-]{1,64}$/.test(identifier)
+    ? identifier
+    : undefined;
+}
+
+function handleOnError(error = {}) {
+  removeActionSpinner();
+  actionComponent?.unmount?.();
+  actionComponent = null;
+  $('#action-modal').modal('hide');
+  $('#action-container').empty();
+  $('#cancelQrMethodsButton').addClass('invisible');
+  $('body').trigger('checkout:enableButton', '.next-step-button button');
+  $('.error-message-text').text(window.adyenPaymentErrorMessage);
+  $('.error-message').show();
+  // eslint-disable-next-line no-console
+  console.error('Adyen checkout error', {
+    name: sanitizeErrorIdentifier(error?.name),
+    code: sanitizeErrorIdentifier(error?.options?.code),
+  });
+}
+
+// A 3DS2 fingerprint renders nothing and a redirect leaves the page, so the
+// spinner stays until the next step shows something to the shopper.
+function handleOnActionHandled({ componentType, actionDescription } = {}) {
+  if (componentType === '3DS2Challenge' && actionComponent) {
+    $('#action-modal').modal({ backdrop: 'static', keyboard: false });
+  }
+  if (
+    componentType !== '3DS2Fingerprint' &&
+    actionDescription !== 'performing-redirect'
+  ) {
+    stopActionSpinner();
+  }
+}
+
 const actionHandler = async (action) => {
-  const checkout = await window.AdyenWeb.AdyenCheckout(
-    store.checkoutConfiguration,
-  );
-  checkout.createFromAction(action).mount('#action-container');
-  $('#action-modal').modal({ backdrop: 'static', keyboard: false });
+  startActionSpinner(action);
+  try {
+    const checkout = await window.AdyenWeb.AdyenCheckout(
+      store.checkoutConfiguration,
+    );
+    // onError is scoped to the action: a checkout-level onError also fires for
+    // payment method components before the shopper has submitted anything.
+    const component = checkout.createFromAction(action, {
+      onActionHandled: (details) => {
+        if (actionComponent === component) {
+          handleOnActionHandled(details);
+        }
+      },
+      onError: (error) => {
+        if (actionComponent === component) {
+          handleOnError(error);
+        }
+      },
+    });
+    actionComponent = component;
+    component.mount('#action-container');
+  } catch (error) {
+    handleOnError(error);
+    throw error;
+  }
+  if (!PAGE_SPINNER_ACTIONS.has(action.type)) {
+    $('#action-modal').modal({ backdrop: 'static', keyboard: false });
+  }
   if (action.type === constants.ACTIONTYPE.QRCODE) {
     document
       .getElementById('cancelQrMethodsButton')
@@ -27,25 +126,35 @@ const actionHandler = async (action) => {
 };
 
 async function handleOnAdditionalDetails(state) {
-  $('#action-container').spinner().start();
-  const requestData = JSON.stringify({
-    data: state.data,
-    orderToken: window.orderToken,
-  });
-  const data = await httpClient({
-    method: 'POST',
-    url: window.paymentsDetailsURL,
-    data: {
-      csrf_token: $('#adyen-token').val(),
-      data: requestData,
-    },
-  });
-  if (!data.isFinal && typeof data.action === 'object') {
-    await actionHandler(data.action);
-  } else {
-    window.location.href = data.redirectUrl;
+  startActionSpinner();
+  let keepSpinner = false;
+  try {
+    const requestData = JSON.stringify({
+      data: state.data,
+      orderToken: window.orderToken,
+    });
+    const data = await httpClient({
+      method: 'POST',
+      url: window.paymentsDetailsURL,
+      data: {
+        csrf_token: $('#adyen-token').val(),
+        data: requestData,
+      },
+    });
+    if (!data.isFinal && typeof data.action === 'object') {
+      await actionHandler(data.action);
+    } else {
+      window.location.href = data.redirectUrl;
+    }
+    // The next action owns its spinner, or the browser is leaving the page.
+    keepSpinner = true;
+  } catch (error) {
+    handleOnError(error);
+  } finally {
+    if (!keepSpinner) {
+      stopActionSpinner();
+    }
   }
-  $('#action-container').spinner().stop();
 }
 
 async function setCheckoutConfiguration({
@@ -59,6 +168,7 @@ async function setCheckoutConfiguration({
     email,
     amount || paymentMethodsResponse.amount,
     paymentMethodsResponse.AdyenPaymentMethods,
+    actionHandler,
   );
   const { disclaimerMessages } = paymentMethodsResponse;
   if (disclaimerMessages) {
@@ -74,6 +184,7 @@ async function setCheckoutConfiguration({
     showPayButton: false,
     onChange: handleOnChange,
     onAdditionalDetails: handleOnAdditionalDetails,
+    onActionHandled: handleOnActionHandled,
     clientKey: window.adyenClientKey,
     translations: adyenTranslations,
     amount: amount || paymentMethodsResponse.amount,
@@ -144,6 +255,7 @@ async function updateCheckoutAmount(amount, email) {
       email,
       amount,
       store.checkoutConfiguration.paymentMethodsResponse,
+      actionHandler,
     );
     updateCardInstallments(
       previousCardConfig,

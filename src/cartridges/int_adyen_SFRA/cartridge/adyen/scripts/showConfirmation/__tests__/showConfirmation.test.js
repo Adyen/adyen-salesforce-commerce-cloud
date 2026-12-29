@@ -104,4 +104,34 @@ describe('Show Confirmation', () => {
         expect(URLUtils.url.mock.calls[0][0]).toEqual('Order-Confirm');
       },
   );
+
+  test.each([
+    ['googlepay', 'payment'],
+    ['paywithgoogle', 'payment'],
+    ['scheme', 'placeOrder'],
+  ])(
+    'should return a refused %p payment to the %p stage',
+    (variant, stage) => {
+      const adyenCheckout = require('*/cartridge/adyen/scripts/payments/adyenCheckout');
+      const adyenHelper = require('*/cartridge/adyen/utils/adyenHelper');
+      const OrderMgr = require('dw/order/OrderMgr');
+      const URLUtils = require('dw/web/URLUtils');
+      const [instrument] = OrderMgr.toArray();
+      instrument.custom.Adyen_Payment_Method_Variant = variant;
+      OrderMgr.getPaymentInstruments.mockReturnValueOnce({ 0: instrument });
+      adyenHelper.getOrderMainPaymentInstrumentType.mockReturnValue('AdyenComponent');
+      adyenCheckout.doPaymentsDetailsCall.mockImplementation(() => ({
+        resultCode: 'Refused',
+      }));
+      req.querystring.redirectResult = 'mocked_redirect_result';
+      showConfirmation(req, res, jest.fn());
+      expect(URLUtils.url).toHaveBeenCalledWith(
+        'Checkout-Begin',
+        'stage',
+        stage,
+        'paymentError',
+        expect.anything(),
+      );
+    },
+  );
 });

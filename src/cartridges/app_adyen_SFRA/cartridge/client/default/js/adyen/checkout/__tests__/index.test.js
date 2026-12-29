@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 jest.mock('../../commons', () => ({ getPaymentMethods: jest.fn() }));
+jest.mock('../../commons/httpClient', () => ({ httpClient: jest.fn() }));
 jest.mock('../renderPaymentMethod', () => ({ renderCheckout: jest.fn() }));
 jest.mock('../giftcards', () => ({
   renderGiftCards: jest.fn(),
@@ -251,5 +252,97 @@ describe('checkout index', () => {
     expect(checkoutIndex.getRenderSignature(a, 'x@y.com')).not.toBe(
       checkoutIndex.getRenderSignature(a, 'z@y.com'),
     );
+  });
+
+  describe('place-order action recovery', () => {
+    const originalModal = $.fn.modal;
+    const originalSpinner = $.fn.spinner;
+    const originalGlobalSpinner = $.spinner;
+    let httpClient;
+    let mount;
+    let abort;
+    let internalAbort;
+
+    beforeEach(async () => {
+      document.body.innerHTML = `
+        <button class="place-order" data-action="/place-order"></button>
+        <div class="error-message" style="display:none"><span class="error-message-text"></span></div>
+        <div id="action-modal"><div id="adyenModalDialog"><div id="action-container"></div></div></div>
+      `;
+      $.fn.modal = jest.fn();
+      $.fn.spinner = () => ({ start: jest.fn(), stop: jest.fn() });
+      $.spinner = () => ({ stop: jest.fn() });
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      window.adyenPaymentErrorMessage = 'Payment could not be completed.';
+      ({ httpClient } = require('../../commons/httpClient'));
+      httpClient.mockReset();
+      mount = jest.fn();
+      checkoutInstance.createFromAction = jest.fn(() => ({ mount }));
+      await renderInitially();
+      abort = jest.fn();
+      internalAbort = jest.fn();
+    });
+
+    afterEach(() => {
+      $.fn.modal = originalModal;
+      $.fn.spinner = originalSpinner;
+      $.spinner = originalGlobalSpinner;
+      jest.restoreAllMocks();
+      delete window.adyenPaymentErrorMessage;
+    });
+
+    const placeOrder = (abortRequest) => {
+      $(document).trigger('ajaxSend', [
+        { abort: abortRequest },
+        { url: '/place-order' },
+      ]);
+    };
+
+    it('intercepts a fresh manual attempt after fingerprint failure without recursive requests', async () => {
+      httpClient.mockImplementation(() => {
+        placeOrder(internalAbort);
+        return Promise.resolve({
+          adyenAction: { type: 'threeDS2', subtype: 'fingerprint' },
+          orderToken: 'order-token',
+        });
+      });
+
+      placeOrder(abort);
+      await flush();
+      checkoutInstance.createFromAction.mock.calls[0][1].onError({
+        name: 'NETWORK_ERROR',
+      });
+
+      expect(httpClient).toHaveBeenCalledTimes(1);
+      expect(mount).toHaveBeenCalledTimes(1);
+      expect(internalAbort).not.toHaveBeenCalled();
+
+      const retryAbort = jest.fn();
+      placeOrder(retryAbort);
+      await flush();
+
+      expect(abort).toHaveBeenCalledTimes(1);
+      expect(retryAbort).toHaveBeenCalledTimes(1);
+      expect(internalAbort).not.toHaveBeenCalled();
+      expect(httpClient).toHaveBeenCalledTimes(2);
+      expect(mount).toHaveBeenCalledTimes(2);
+    });
+
+    it('awaits action mount rejection and restores controls without an unhandled rejection', async () => {
+      httpClient.mockResolvedValue({
+        adyenAction: { type: 'threeDS2', subtype: 'fingerprint' },
+      });
+      mount.mockImplementationOnce(() => { throw new Error('Mount failed'); });
+      const enableButtons = jest.fn();
+      $('body').on('checkout:enableButton', enableButtons);
+
+      placeOrder(abort);
+      await flush();
+
+      expect(enableButtons).toHaveBeenCalled();
+      expect($('.error-message-text').text()).toBe(window.adyenPaymentErrorMessage);
+      expect($.fn.modal).toHaveBeenCalledWith('hide');
+      expect(httpClient).toHaveBeenCalledTimes(1);
+    });
   });
 });

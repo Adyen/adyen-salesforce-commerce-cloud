@@ -13,6 +13,8 @@ const AdyenConfigs = require('*/cartridge/adyen/utils/adyenConfigs');
 const AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
 const GiftCardsHelper = require('*/cartridge/adyen/utils/giftCardsHelper');
 const setErrorType = require('*/cartridge/adyen/logs/setErrorType');
+const { AdyenError } = require('*/cartridge/adyen/logs/adyenError');
+const basketCalculationHelpers = require('*/cartridge/scripts/helpers/basketCalculationHelpers');
 const {
   cancelPartialPaymentOrderHelper,
 } = require('*/cartridge/adyen/scripts/partialPayments/cancelPartialPaymentOrder');
@@ -164,10 +166,48 @@ function isExpressPayment(reqDataObj) {
   return reqDataObj.paymentType === 'express';
 }
 
+function isShippingMethodApplicable(currentBasket) {
+  const shipment = currentBasket.getDefaultShipment();
+  const applicableMethods = AdyenHelper.getApplicableShippingMethods(shipment);
+  return !!applicableMethods?.some(
+    (method) => method.ID === shipment.shippingMethodID,
+  );
+}
+
+// The payment amount is taken from the basket total, so the submitted
+// address has to be applied and priced before the payment instrument exists.
+// Returns false when the payment must be rejected.
 function handleExpressPayment(reqDataObj, currentBasket) {
-  if (isExpressPayment(reqDataObj)) {
-    setBillingAndShippingAddress(reqDataObj, currentBasket);
+  if (!isExpressPayment(reqDataObj)) {
+    return true;
   }
+  const shownTotal = currentBasket.totalGrossPrice;
+  setBillingAndShippingAddress(reqDataObj, currentBasket);
+  if (!isShippingMethodApplicable(currentBasket)) {
+    AdyenLogs.warning_log(
+      'Express payment rejected: selected shipping method is not applicable to the submitted shipping address',
+    );
+    return false;
+  }
+  Transaction.wrap(() => {
+    basketCalculationHelpers.calculateTotals(currentBasket);
+  });
+  const recalculatedTotal = currentBasket.totalGrossPrice;
+  if (
+    recalculatedTotal.value !== shownTotal.value ||
+    recalculatedTotal.currencyCode !== shownTotal.currencyCode
+  ) {
+    AdyenLogs.warning_log(
+      `Express basket total changed after applying the submitted address: ${shownTotal.value} ${shownTotal.currencyCode} -> ${recalculatedTotal.value} ${recalculatedTotal.currencyCode}`,
+    );
+  }
+  return true;
+}
+
+function getBasket(isExpressPdp) {
+  return isExpressPdp
+    ? BasketMgr.getTemporaryBasket(session.privacy.temporaryBasketId)
+    : BasketMgr.getCurrentBasket();
 }
 
 function canSkipSummaryPage(reqDataObj) {
@@ -214,9 +254,14 @@ function paymentFromComponent(req, res, next) {
       return handleCancellation(res, next, reqDataObj);
     }
 
-    const currentBasket = isExpressPdp
-      ? BasketMgr.getTemporaryBasket(session.privacy.temporaryBasketId)
-      : BasketMgr.getCurrentBasket();
+    const currentBasket = getBasket(isExpressPdp);
+    if (!handleExpressPayment(reqDataObj, currentBasket)) {
+      setErrorType(
+        new AdyenError('Express shipping method is not applicable'),
+        res,
+      );
+      return next();
+    }
     let paymentInstrument;
     Transaction.wrap(() => {
       collections.forEach(currentBasket.getPaymentInstruments(), (item) => {
@@ -243,7 +288,6 @@ function paymentFromComponent(req, res, next) {
       }
     });
 
-    handleExpressPayment(reqDataObj, currentBasket);
     const order = AdyenHelper.createOrder(currentBasket);
     session.privacy.orderNo = order.orderNo;
     cacheOrderForBasketRestore(req, order, reqDataObj, isExpressPdp);
