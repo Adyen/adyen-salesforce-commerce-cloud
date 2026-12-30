@@ -1,6 +1,6 @@
 {
   "name": "app_adyen_SFRA",
-  "version": "26.5.1",
+  "version": "26.5.2",
   "description": "Adyen's official cartridge for SFRA",
   "main": "index.js",
   "paths": {
