@@ -31,6 +31,7 @@ jest.mock(
 );
 
 const OrderMgr = require('dw/order/OrderMgr');
+const AdyenConfigs = require('*/cartridge/adyen/utils/adyenConfigs');
 const AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
 const captureHandler = require('*/cartridge/eventHandlers/CAPTURE');
 const pendingHandler = require('*/cartridge/eventHandlers/PENDING');
@@ -91,6 +92,45 @@ describe('handleCustomObject', () => {
     expect(customObj.custom.updateStatus).toBe('SUCCESS');
     expect(result.status).toBe(PIPELET_NEXT);
     expect(result.Pending).toBe(false);
+  });
+
+  it.each(['US-00001234', '00001234-US', 'US-2024-00001234'])(
+    'looks up the order by its full number %s',
+    (orderNo) => {
+      OrderMgr.getOrder.mockReturnValue(mockOrder({ orderNo }));
+
+      handle(mockCustomObj({ orderId: `${orderNo}-20240101` }));
+
+      expect(OrderMgr.getOrder).toHaveBeenCalledWith(orderNo);
+    },
+  );
+
+  it.each(['00001234', 'US-00001234'])(
+    'removes the merchant account from the donation reference of order %s',
+    (orderNo) => {
+      AdyenConfigs.getAdyenMerchantAccount.mockReturnValueOnce('My-Shop-ECOM');
+      OrderMgr.getOrder.mockReturnValue(mockOrder({ orderNo }));
+
+      handle(
+        mockCustomObj({
+          orderId: `My-Shop-ECOM-${orderNo}-20240101`,
+          eventCode: 'DONATION',
+        }),
+      );
+
+      expect(OrderMgr.getOrder).toHaveBeenCalledWith(orderNo);
+    },
+  );
+
+  it('finds the order of a donation made with another merchant account', () => {
+    handle(
+      mockCustomObj({
+        orderId: 'Other-Shop-00001234-20240101',
+        eventCode: 'DONATION',
+      }),
+    );
+
+    expect(OrderMgr.getOrder).toHaveBeenCalledWith('00001234');
   });
 
   it('keeps an existing PSP reference on the order', () => {
