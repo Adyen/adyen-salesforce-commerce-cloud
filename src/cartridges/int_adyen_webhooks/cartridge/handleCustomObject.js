@@ -1,6 +1,7 @@
 // script includes
 const OrderMgr = require('dw/order/OrderMgr');
 const adyenHelper = require('*/cartridge/adyen/utils/adyenHelper');
+const AdyenConfigs = require('*/cartridge/adyen/utils/adyenConfigs');
 const AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
 const { createLogMessage } = require('*/cartridge/utils/customObjectHelper');
 
@@ -10,13 +11,19 @@ const { createLogMessage } = require('*/cartridge/utils/customObjectHelper');
  * @returns {string} The processed order ID
  */
 function extractOrderId(customObj) {
+  const { orderId, eventCode } = customObj.custom;
   // split order ID by - and remove last split (which is the date)
-  const orderIdParts = customObj.custom.orderId.split('-');
+  const orderIdParts = orderId.split('-');
   orderIdParts.pop();
-  // in case the splitted array contains more than 1 element (DONATION case), get only the last split (which is the order number)
-  const relevantOrderIdParts =
-    orderIdParts.length > 1 ? orderIdParts.slice(-1) : orderIdParts;
-  return relevantOrderIdParts.join('-');
+  const merchantReference = orderIdParts.join('-');
+  if (eventCode !== 'DONATION') {
+    return merchantReference;
+  }
+  // donation references have the merchant account in front of the order number
+  const donationPrefix = `${AdyenConfigs.getAdyenMerchantAccount()}-`;
+  return merchantReference.indexOf(donationPrefix) === 0
+    ? merchantReference.slice(donationPrefix.length)
+    : orderIdParts.slice(-1).join('-');
 }
 
 function setProcessedCOInfo(customObj) {
