@@ -6,10 +6,35 @@ const AdyenConfigs = require('*/cartridge/adyen/utils/adyenConfigs');
 const constants = require('*/cartridge/adyen/config/constants');
 const AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
 const setErrorType = require('*/cartridge/adyen/logs/setErrorType');
+const { AdyenError } = require('*/cartridge/adyen/logs/adyenError');
 
 function addMinutes(minutes) {
   const date = new Date();
   return new Date(date.getTime() + minutes * 60000);
+}
+
+/**
+ * Checks that the added gift cards and the amount that remains after them still
+ * add up to the basket total, in the basket currency
+ * @param {Object[]|null} giftCardsAdded - Gift cards stored on the basket
+ * @param {Object} orderAmount - Current basket total in minor units
+ * @throws {AdyenError} If the basket changed after a gift card was added
+ */
+function validateGiftCards(giftCardsAdded, orderAmount) {
+  if (!giftCardsAdded) {
+    return;
+  }
+  const { remainingAmount } = giftCardsAdded[giftCardsAdded.length - 1];
+  const amounts = giftCardsAdded
+    .map(({ giftCard }) => giftCard.amount)
+    .concat(remainingAmount);
+  const total = amounts.reduce((sum, { value }) => sum + value, 0);
+  if (
+    total !== orderAmount.value ||
+    amounts.some(({ currency }) => currency !== orderAmount.currency)
+  ) {
+    throw new AdyenError('Cart has been edited after applying a gift card');
+  }
 }
 
 function createPartialPaymentsOrder(req, res, next) {
@@ -25,6 +50,7 @@ function createPartialPaymentsOrder(req, res, next) {
         currentBasket.getTotalGrossPrice(),
       ).value,
     };
+    validateGiftCards(giftCardsAdded, orderAmount);
     const amount = giftCardsAdded
       ? giftCardsAdded[giftCardsAdded.length - 1].remainingAmount
       : orderAmount;

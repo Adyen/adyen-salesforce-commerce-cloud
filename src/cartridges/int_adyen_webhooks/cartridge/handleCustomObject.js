@@ -1,8 +1,19 @@
 // script includes
+const Order = require('dw/order/Order');
 const OrderMgr = require('dw/order/OrderMgr');
 const adyenHelper = require('*/cartridge/adyen/utils/adyenHelper');
 const AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
+const { AdyenError } = require('*/cartridge/adyen/logs/adyenError');
 const { createLogMessage } = require('*/cartridge/utils/customObjectHelper');
+const { isWebhookSuccessful } = require('*/cartridge/utils/webhookUtils');
+
+// Events that can mark an order as paid
+const PAYMENT_EVENTS = [
+  'AUTHORISATION',
+  'CAPTURE',
+  'MANUAL_REVIEW_ACCEPT',
+  'ORDER_CLOSED',
+];
 
 /**
  * Extracts and processes the order ID from the custom object
@@ -158,6 +169,19 @@ function processEventHandler(order, customObj, result, totalAmount) {
 }
 
 /**
+ * Adds the notification details to the order and marks the notification as processed
+ * @param {Object} order - The order object
+ * @param {Object} customObj - The custom object
+ */
+function recordNotification(order, customObj) {
+  order.addNote(
+    'Adyen Payment Notification',
+    createLogMessage(customObj.custom),
+  );
+  setProcessedCOInfo(customObj);
+}
+
+/**
  * Finalizes the order by updating PSP reference and adding notes
  * @param {Object} order - The order object
  * @param {Object} customObj - The custom object
@@ -170,12 +194,51 @@ function finalizeOrder(order, customObj) {
   ) {
     order.custom.Adyen_pspReference = customObj.custom.pspReference;
   }
-  // Add a note with all details
-  order.addNote(
-    'Adyen Payment Notification',
-    createLogMessage(customObj.custom),
+  recordNotification(order, customObj);
+}
+
+/**
+ * Checks that a payment was made in the currency of the order
+ * @param {Object} order - The order object
+ * @param {Object} customObj - The custom object
+ * @returns {boolean} False if a successful payment event has another currency
+ */
+function isOrderCurrency(order, customObj) {
+  if (
+    !PAYMENT_EVENTS.includes(customObj.custom.eventCode) ||
+    !isWebhookSuccessful(customObj)
+  ) {
+    return true;
+  }
+  return customObj.custom.currency === order.getTotalGrossPrice().currencyCode;
+}
+
+/**
+ * Handles a payment in another currency than the order. Only a created order is
+ * failed, so that an order which is already placed or cancelled is not affected
+ * @param {Object} order - The order object
+ * @param {Object} customObj - The custom object
+ */
+function handleCurrencyMismatch(order, customObj) {
+  const { eventCode, currency } = customObj.custom;
+  const message = `${eventCode} currency ${currency} does not match order currency ${
+    order.getTotalGrossPrice().currencyCode
+  }`;
+  AdyenLogs.error_log(
+    `Payment not accepted for order ${order.orderNo}`,
+    new AdyenError(message),
   );
-  setProcessedCOInfo(customObj);
+  order.trackOrderChange(message);
+
+  if (order.status.value === Order.ORDER_STATUS_CREATED) {
+    order.setConfirmationStatus(Order.CONFIRMATION_STATUS_NOTCONFIRMED);
+    order.setPaymentStatus(Order.PAYMENT_STATUS_NOTPAID);
+    order.setExportStatus(Order.EXPORT_STATUS_NOTEXPORTED);
+    OrderMgr.failOrder(order, false);
+  }
+  // The PSP reference is not saved on the order, so that a later payment in the
+  // order currency can still set it
+  recordNotification(order, customObj);
 }
 
 /**
@@ -200,6 +263,13 @@ function handle(customObj) {
   }
 
   if (!validateOrderTiming(order, result)) {
+    return result;
+  }
+
+  if (!isOrderCurrency(order, customObj)) {
+    handleCurrencyMismatch(order, customObj);
+    // PIPELET_ERROR would make the job reopen the basket
+    result.status = PIPELET_NEXT;
     return result;
   }
 
