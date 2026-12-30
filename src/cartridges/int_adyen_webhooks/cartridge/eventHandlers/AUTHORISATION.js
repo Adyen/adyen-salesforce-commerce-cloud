@@ -2,6 +2,9 @@ const Order = require('dw/order/Order');
 const OrderMgr = require('dw/order/OrderMgr');
 const AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
 const { placeOrder } = require('*/cartridge/utils/paymentUtils');
+const {
+  savePaymentDetailsFromWebhook,
+} = require('*/cartridge/utils/webhookPaymentDetails');
 const { isWebhookSuccessful } = require('*/cartridge/utils/webhookUtils');
 const constants = require('*/cartridge/utils/constants');
 const collections = require('*/cartridge/scripts/util/collections');
@@ -133,11 +136,15 @@ function handle({ order, customObj, result, totalAmount }) {
     } else if (amountPaid < totalAmount) {
       handlePartialPayment(order, customObj, totalAmount);
     } else if (fraudResultType === constants.FRAUD_STATUS_AMBER) {
+      // The order is placed later by MANUAL_REVIEW_ACCEPT, whose notification
+      // does not carry the payment details
+      savePaymentDetailsFromWebhook(order, customObj);
       order.trackOrderChange(
         'Order sent for manual review in Adyen Customer Area',
       );
     } else {
       handleFailedOrderRecovery(order, amountPaid, totalAmount);
+      savePaymentDetailsFromWebhook(order, customObj);
       handleSuccessfulAuthorisation(order, result);
       handleCSCOrderProperties(order, customObj);
     }

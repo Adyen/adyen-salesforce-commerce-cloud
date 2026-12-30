@@ -5,6 +5,9 @@ const URLUtils = require('dw/web/URLUtils');
 const Resource = require('dw/web/Resource');
 const adyenCheckout = require('*/cartridge/adyen/scripts/payments/adyenCheckout');
 const AdyenHelper = require('*/cartridge/adyen/utils/adyenHelper');
+const {
+  savePaymentDetailsIfMissing,
+} = require('*/cartridge/adyen/utils/paymentDetailsHelper');
 const AdyenConfigs = require('*/cartridge/adyen/utils/adyenConfigs');
 const constants = require('*/cartridge/adyen/config/constants');
 const clearForms = require('*/cartridge/adyen/utils/clearForms');
@@ -58,7 +61,7 @@ function handleAuthorisedPayment(
   { res, next },
 ) {
   Transaction.wrap(() => {
-    AdyenHelper.savePaymentDetails(adyenPaymentInstrument, order, result);
+    savePaymentDetailsIfMissing(adyenPaymentInstrument, order, result);
   });
 
   clearForms.clearAdyenData(adyenPaymentInstrument);

@@ -8,6 +8,10 @@ const payment = require('*/cartridge/adyen/scripts/showConfirmation/handlePaymen
 const clearForms = require('*/cartridge/adyen/utils/clearForms');
 const AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
 const AdyenHelper = require('*/cartridge/adyen/utils/adyenHelper');
+const {
+  hasPaymentDetails,
+  savePaymentDetailsIfMissing,
+} = require('*/cartridge/adyen/utils/paymentDetailsHelper');
 const AdyenConfigs = require('*/cartridge/adyen/utils/adyenConfigs');
 const setErrorType = require('*/cartridge/adyen/logs/setErrorType');
 const { AdyenError } = require('*/cartridge/adyen/logs/adyenError');
@@ -58,7 +62,7 @@ function handleOrderConfirm(
   { res, next },
 ) {
   Transaction.wrap(() => {
-    AdyenHelper.savePaymentDetails(adyenPaymentInstrument, order, result);
+    savePaymentDetailsIfMissing(adyenPaymentInstrument, order, result);
   });
 
   clearForms.clearForms();
@@ -82,19 +86,23 @@ function handleOrderConfirm(
   return next();
 }
 
+function isSuccessfulResult(result) {
+  return (
+    [
+      constants.RESULTCODES.AUTHORISED,
+      constants.RESULTCODES.PENDING,
+      constants.RESULTCODES.RECEIVED,
+    ].indexOf(result?.resultCode) > -1
+  );
+}
+
 function handlePaymentsDetailsResult(
   adyenPaymentInstrument,
   detailsResult,
   order,
   options,
 ) {
-  if (
-    [
-      constants.RESULTCODES.AUTHORISED,
-      constants.RESULTCODES.PENDING,
-      constants.RESULTCODES.RECEIVED,
-    ].indexOf(detailsResult.resultCode) > -1
-  ) {
+  if (isSuccessfulResult(detailsResult)) {
     return handleOrderConfirm(
       adyenPaymentInstrument,
       detailsResult,
@@ -118,6 +126,43 @@ function isOrderAlreadyProcessed(order) {
     order.status.value !== Order.ORDER_STATUS_CREATED &&
     order.status.value !== Order.ORDER_STATUS_FAILED
   );
+}
+
+function isSignatureValid(adyenPaymentInstrument, signature) {
+  return (
+    adyenPaymentInstrument.paymentTransaction.custom.Adyen_merchantSig ===
+    signature
+  );
+}
+
+// The webhook job can place the order before the shopper returns. The order is
+// already paid at this point, so a failure must not affect the confirmation.
+function saveMissingPaymentDetails(adyenPaymentInstrument, order, req) {
+  try {
+    const { redirectResult, payload, signature } = req.querystring;
+    if (
+      hasPaymentDetails(adyenPaymentInstrument) ||
+      !isSignatureValid(adyenPaymentInstrument, signature)
+    ) {
+      return;
+    }
+    const result = getPaymentsDetailsResult(
+      adyenPaymentInstrument,
+      redirectResult,
+      payload,
+      req,
+    );
+    if (isSuccessfulResult(result)) {
+      Transaction.wrap(() => {
+        savePaymentDetailsIfMissing(adyenPaymentInstrument, order, result);
+      });
+    }
+  } catch (error) {
+    AdyenLogs.error_log(
+      `Could not save the payment details for order ${order.orderNo}`,
+      error,
+    );
+  }
 }
 
 /*
@@ -144,6 +189,7 @@ function showConfirmation(req, res, next) {
       AdyenLogs.info_log(
         'ShowConfirmation called for an order which has already been processed. This is likely to be caused by shoppers using the back button after order confirmation',
       );
+      saveMissingPaymentDetails(adyenPaymentInstrument, order, req);
       res.render('orderConfirmForm', {
         orderID: order.orderNo,
         orderToken: order.orderToken,
@@ -151,10 +197,7 @@ function showConfirmation(req, res, next) {
       return next();
     }
 
-    if (
-      adyenPaymentInstrument.paymentTransaction.custom.Adyen_merchantSig ===
-      signature
-    ) {
+    if (isSignatureValid(adyenPaymentInstrument, signature)) {
       if (order.status.value === Order.ORDER_STATUS_FAILED) {
         AdyenLogs.error_log(
           `Could not call payment/details for failed order ${order.orderNo}`,

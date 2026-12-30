@@ -626,3 +626,17 @@ jest.mock(
     require('../src/cartridges/int_adyen_SFRA/cartridge/adyen/utils/klarnaHelper'),
   { virtual: true },
 );
+
+jest.mock(
+  '*/cartridge/adyen/utils/paymentDetailsHelper',
+  () =>
+    require('../src/cartridges/int_adyen_SFRA/cartridge/adyen/utils/paymentDetailsHelper'),
+  { virtual: true },
+);
+
+jest.mock(
+  '*/cartridge/utils/webhookPaymentDetails',
+  () =>
+    require('../src/cartridges/int_adyen_webhooks/cartridge/utils/webhookPaymentDetails'),
+  { virtual: true },
+);

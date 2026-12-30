@@ -783,7 +783,10 @@ const adyenHelperObj = {
     paymentInstrument.paymentTransaction.custom.authCode = result.resultCode
       ? result.resultCode
       : '';
-    order.custom.Adyen_value = '0';
+    // The webhook job may already have stored the paid amount
+    if (!order.custom.Adyen_value) {
+      order.custom.Adyen_value = '0';
+    }
     if (result.donationToken || result.fullResponse?.donationToken) {
       paymentInstrument.paymentTransaction.custom.Adyen_donationToken =
         result.donationToken || result.fullResponse.donationToken;
