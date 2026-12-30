@@ -45,6 +45,15 @@ const COHelpers = require('*/cartridge/scripts/checkout/checkoutHelpers');
 const constants = require('*/cartridge/adyen/config/constants');
 const adyenHelper = require('*/cartridge/adyen/utils/adyenHelper');
 const AdyenLogs = require('*/cartridge/adyen/logs/adyenCustomLogs');
+const { AdyenError } = require('*/cartridge/adyen/logs/adyenError');
+
+// Events that can mark an order as paid
+const PAYMENT_EVENTS = [
+  'AUTHORISATION',
+  'CAPTURE',
+  'MANUAL_REVIEW_ACCEPT',
+  'ORDER_CLOSED',
+];
 
 function placeOrder(order) {
   const fraudDetectionStatus = { status: 'success' };
@@ -60,6 +69,52 @@ function markOrderAsPaid(order) {
   order.setPaymentStatus(Order.PAYMENT_STATUS_PAID);
   order.setExportStatus(Order.EXPORT_STATUS_READY);
   order.setConfirmationStatus(Order.CONFIRMATION_STATUS_CONFIRMED);
+}
+
+/**
+ * Checks that a payment was made in the currency of the order
+ * @param {Object} order - The order object
+ * @param {Object} customObj - The custom object
+ * @returns {boolean} False if a successful payment event has another currency
+ */
+function isOrderCurrency(order, customObj) {
+  if (
+    PAYMENT_EVENTS.indexOf(customObj.custom.eventCode) === -1 ||
+    customObj.custom.success !== 'true'
+  ) {
+    return true;
+  }
+  return customObj.custom.currency === order.getTotalGrossPrice().currencyCode;
+}
+
+/**
+ * Handles a payment in another currency than the order. Only a created order is
+ * failed, so that an order which is already placed or cancelled is not affected
+ * @param {Object} order - The order object
+ * @param {Object} customObj - The custom object
+ */
+function handleCurrencyMismatch(order, customObj) {
+  const OrderMgr = require('dw/order/OrderMgr');
+  const { eventCode, currency } = customObj.custom;
+  const message = `${eventCode} currency ${currency} does not match order currency ${
+    order.getTotalGrossPrice().currencyCode
+  }`;
+  AdyenLogs.error_log(
+    `Payment not accepted for order ${order.orderNo}`,
+    new AdyenError(message),
+  );
+  order.trackOrderChange(message);
+
+  if (order.status.value === Order.ORDER_STATUS_CREATED) {
+    order.setConfirmationStatus(Order.CONFIRMATION_STATUS_NOTCONFIRMED);
+    order.setPaymentStatus(Order.PAYMENT_STATUS_NOTPAID);
+    order.setExportStatus(Order.EXPORT_STATUS_NOTEXPORTED);
+    OrderMgr.failOrder(order, false);
+  }
+  // The PSP reference is not saved on the order, so that a later payment in the
+  // order currency can still set it
+  order.addNote('Adyen Payment Notification', createLogMessage(customObj));
+  setProcessedCOInfo(customObj);
 }
 
 function execute(args) {
@@ -121,6 +176,12 @@ function handle(customObj) {
     `Order date ${orderCreateDate} , orderCreateDateDelay ${orderCreateDateDelay} , currentDate ${currentDate}`,
   );
   if (orderCreateDateDelay < currentDate) {
+    if (!isOrderCurrency(order, customObj)) {
+      handleCurrencyMismatch(order, customObj);
+      // PIPELET_ERROR would make the job reopen the basket
+      result.status = PIPELET_NEXT;
+      return result;
+    }
     const totalAmount = adyenHelper.getCurrencyValueForApi(
       order.getTotalGrossPrice(),
     ).value;
@@ -293,6 +354,17 @@ function handle(customObj) {
         }
         break;
       case 'MANUAL_REVIEW_ACCEPT':
+        if (customObj.custom.success !== 'true') {
+          break;
+        }
+        // Partial payments are placed by ORDER_CLOSED
+        const isFullAmount = parseFloat(customObj.custom.value) >= totalAmount;
+        if (!isFullAmount) {
+          const message = `Manual review accepted for amount ${customObj.custom.value}, order total is ${totalAmount}`;
+          AdyenLogs.info_log(`${message} for order ${order.orderNo}`);
+          order.trackOrderChange(message);
+          break;
+        }
         order.trackOrderChange(
           'Manual review is accepted in Adyen Customer Area, placing the order',
         );
