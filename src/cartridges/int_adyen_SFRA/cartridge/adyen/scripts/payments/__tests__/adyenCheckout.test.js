@@ -95,4 +95,62 @@ describe('AdyenCheckout', () => {
         const testFn = () => {adyenCheckout.createPaymentRequest(args)};
         expect(testFn).toThrow("Cart has been edited after applying a gift card");
     })
+
+    describe('remaining amount after gift cards', () => {
+        const AdyenHelper = require('*/cartridge/adyen/utils/adyenHelper');
+
+        function createGiftCardArgs(remainingCurrency) {
+            const partialPaymentData = JSON.stringify({
+                order: { orderData: 'mocked_orderData', pspReference: 'mocked_psp' },
+                remainingAmount: { currency: remainingCurrency, value: 700 },
+                amount: { currency: 'EUR', value: 1000 },
+            });
+            session.privacy.partialPaymentData = partialPaymentData;
+            return {
+                Order: {
+                    custom: {},
+                    getOrderNo: jest.fn(),
+                    getOrderToken: jest.fn(),
+                    getCustomerEmail: jest.fn(),
+                    paymentInstrument: {
+                        custom: {
+                            adyenPaymentData: '{"paymentMethod":{"type":"mocked_type"}}',
+                            adyenPartialPaymentsOrder: partialPaymentData,
+                        },
+                        paymentTransaction: {
+                            amount: { value: 1000, currencyCode: 'EUR' },
+                            custom: {},
+                        },
+                    },
+                },
+            };
+        }
+
+        beforeEach(() => {
+            AdyenHelper.executeCall.mockClear();
+        });
+
+        afterEach(() => {
+            session.privacy.partialPaymentData = null;
+        });
+
+        it('should pay the remaining amount in the order currency', () => {
+            adyenCheckout.createPaymentRequest(createGiftCardArgs('EUR'));
+
+            expect(AdyenHelper.executeCall).toHaveBeenCalledWith(
+                'AdyenPayment',
+                expect.objectContaining({
+                    amount: { currency: 'EUR', value: 700 },
+                }),
+            );
+        });
+
+        it('should not pay a remaining amount in another currency', () => {
+            const testFn = () =>
+                adyenCheckout.createPaymentRequest(createGiftCardArgs('KRW'));
+
+            expect(testFn).toThrow('Cart has been edited after applying a gift card');
+            expect(AdyenHelper.executeCall).not.toHaveBeenCalled();
+        });
+    });
 })
