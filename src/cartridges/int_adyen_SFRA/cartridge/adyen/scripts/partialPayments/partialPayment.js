@@ -45,6 +45,24 @@ function getGiftCardErrorMessage(resultCode) {
   );
 }
 
+/**
+ * Checks that the basket total still matches the partial payments order, and
+ * that the gift card is charged in the same currency
+ * @param {Object} orderAmount - Current basket total in minor units
+ * @param {Object} partialPaymentAmount - Basket total when the order was created
+ * @param {Object} giftCardBalance - Balance to charge
+ * @throws {AdyenError} If the amounts do not match
+ */
+function validateAmounts(orderAmount, partialPaymentAmount, giftCardBalance) {
+  if (
+    partialPaymentAmount?.value !== orderAmount.value ||
+    partialPaymentAmount?.currency !== orderAmount.currency ||
+    giftCardBalance?.currency !== orderAmount.currency
+  ) {
+    throw new AdyenError('Cart has been edited after applying a gift card');
+  }
+}
+
 function makePartialPayment(req, res, next) {
   try {
     const request = JSON.parse(req.form.data);
@@ -65,10 +83,25 @@ function makePartialPayment(req, res, next) {
     const partialPaymentOrderData = JSON.parse(
       currentBasket.custom.partialPaymentOrderData,
     );
+    const orderAmount = {
+      currency: currentBasket.currencyCode,
+      value: AdyenHelper.getCurrencyValueForApi(
+        currentBasket.getTotalGrossPrice(),
+      ).value,
+    };
+    const giftCardBalance = JSON.parse(
+      currentBasket.custom.adyenGiftCardBalance,
+    );
+    validateAmounts(
+      orderAmount,
+      partialPaymentOrderData.amount,
+      giftCardBalance,
+    );
+
     const { order } = partialPaymentOrderData;
     const partialPaymentRequest = {
       merchantAccount: AdyenConfigs.getAdyenMerchantAccount(),
-      amount: JSON.parse(currentBasket.custom.adyenGiftCardBalance),
+      amount: giftCardBalance,
       reference: currentBasket.custom.adyenGiftCardsOrderNo,
       paymentMethod,
       order,
@@ -127,12 +160,7 @@ function makePartialPayment(req, res, next) {
         name: giftCardBrand,
         pspReference: response.pspReference,
       },
-      orderAmount: {
-        currency: currentBasket.currencyCode,
-        value: AdyenHelper.getCurrencyValueForApi(
-          currentBasket.getTotalGrossPrice(),
-        ).value,
-      },
+      orderAmount,
       orderCreated: !!response?.order?.orderData,
       remainingAmount: response.order.remainingAmount,
       remainingAmountFormatted,

@@ -257,6 +257,49 @@ describe('partial payment', () => {
     );
   });
 
+  it.each([
+    [
+      'the basket currency changed, with the same value',
+      () => {
+        currentBasket.currencyCode = 'KRW';
+      },
+    ],
+    [
+      'the basket total changed',
+      () => {
+        AdyenHelper.getCurrencyValueForApi.mockReturnValue({
+          value: ORDER_AMOUNT * 2,
+        });
+      },
+    ],
+    [
+      'the gift card balance has another currency',
+      () => {
+        currentBasket.custom.adyenGiftCardBalance = JSON.stringify({
+          currency: 'KRW',
+          value: GIFT_CARD_BALANCE,
+        });
+      },
+    ],
+  ])('should not charge the gift card when %s', (_, changeBasket) => {
+    const { partialPaymentOrderData } = currentBasket.custom;
+    const next = jest.fn();
+    changeBasket();
+
+    makePartialPayment(req, res, next);
+
+    expect(AdyenHelper.executeCall).not.toHaveBeenCalled();
+    expect(currentBasket.custom.partialPaymentOrderData).toBe(
+      partialPaymentOrderData,
+    );
+    expect(currentBasket.custom.adyenGiftCards).toBeUndefined();
+    expect(res.json).toHaveBeenCalledWith({
+      error: true,
+      errorType: 'AdyenError',
+    });
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
   it('should not update the basket when the payment is refused', () => {
     const partialPaymentOrderData =
       currentBasket.custom.partialPaymentOrderData;

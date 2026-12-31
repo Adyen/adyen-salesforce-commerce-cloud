@@ -128,6 +128,43 @@ describe('AdyenCheckout', () => {
         expect(testFn).toThrow("Cart has been edited after applying a gift card");
     })
 
+    describe('remaining amount after gift cards', () => {
+        function createGiftCardArgs(remainingCurrency) {
+            const args = createArgs();
+            args.Order.paymentInstrument.custom.adyenPartialPaymentsOrder =
+                JSON.stringify({
+                    order: { orderData: 'mocked_orderData', pspReference: 'mocked_psp' },
+                    remainingAmount: { currency: remainingCurrency, value: 700 },
+                    amount: { currency: 'EUR', value: 1000 },
+                });
+            args.Order.paymentInstrument.paymentTransaction.custom = {};
+            return args;
+        }
+
+        beforeEach(() => {
+            AdyenHelper.executeCall.mockClear();
+        });
+
+        it('should pay the remaining amount in the order currency', () => {
+            adyenCheckout.createPaymentRequest(createGiftCardArgs('EUR'));
+
+            expect(AdyenHelper.executeCall).toHaveBeenCalledWith(
+                'AdyenPayment',
+                expect.objectContaining({
+                    amount: { currency: 'EUR', value: 700 },
+                }),
+            );
+        });
+
+        it('should not pay a remaining amount in another currency', () => {
+            const testFn = () =>
+                adyenCheckout.createPaymentRequest(createGiftCardArgs('KRW'));
+
+            expect(testFn).toThrow('Cart has been edited after applying a gift card');
+            expect(AdyenHelper.executeCall).not.toHaveBeenCalled();
+        });
+    });
+
     describe('doPaymentsCall amount validation', () => {
         function createOrder() {
             return {
