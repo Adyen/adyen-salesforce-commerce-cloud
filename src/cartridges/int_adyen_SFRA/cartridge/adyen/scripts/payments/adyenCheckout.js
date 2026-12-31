@@ -192,7 +192,8 @@ function createPaymentRequest(args) {
     );
     if (
       value === adyenPartialPaymentsOrder.amount.value &&
-      currency === adyenPartialPaymentsOrder.amount.currency
+      currency === adyenPartialPaymentsOrder.amount.currency &&
+      currency === adyenPartialPaymentsOrder.remainingAmount.currency
     ) {
       paymentRequest.order = adyenPartialPaymentsOrder.order;
       paymentRequest.amount = adyenPartialPaymentsOrder.remainingAmount;
